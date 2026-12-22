@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>RemoteDesk</title>
+<link rel="stylesheet" href="app.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<aside>
+ <div class="toolbar drag"><button data-action="sidebar" data-icon="PanelLeft" title="收起侧栏"></button><button data-action="home" data-icon="SquarePen" title="新建会话"></button></div>
+ <nav>
+  <button data-action="home" data-icon="SquarePen">新建会话</button>
+  <button data-action="search" data-icon="Search">搜索</button>
+  <button data-action="running" data-icon="Activity">运行中<span id="count"></span></button>
+ </nav>
+ <div id="library"></div>
+ <footer><div class="avatar"><i data-icon="Server"></i><em></em></div><div><b>RemoteDesk</b><small id="status">正在连接</small></div>
+ <button data-icon="RefreshCw" data-action="refresh" title="刷新列表"></button></footer>
+</aside>
+<main>
+ <header class="drag">
+  <button data-action="sidebar" data-icon="PanelLeft" title="展开侧栏" id="expand"></button>
+  <strong id="title">新建会话</strong><span id="crumb"></span><div class="space"></div>
+  <button id="options" data-icon="Ellipsis" data-action="options" title="会话操作" hidden></button>
+  <button id="terminal" data-icon="SquareTerminal" data-action="terminal" title="显示终端" hidden></button>
+ </header>
+ <section id="warning" hidden><i data-icon="Unplug"></i><span></span><button data-action="reconnect">重新连接</button></section>
+ <section id="home">
+   <div class="start">
+    <div class="brand"><h1>新建会话</h1>
+      <button data-action="browse" title="选择远程工作目录" class="project"><i data-icon="FolderOpen"></i><span id="projectName">选择项目</span><i data-icon="ChevronDown"></i></button>
+    </div>
+    <div id="homeInput">
+     <div id="composer">
+      <section id="approval" hidden></section>
+      <div class="compose">
+        <textarea id="draft" rows="2" aria-label="消息" placeholder="发消息给 Claude Code"></textarea>
+        <div class="composeTools">
+         <button id="permission" data-action="permission" aria-label="选择权限模式" aria-haspopup="true"><i data-icon="ShieldCheck"></i><span>按需确认</span><i data-icon="ChevronDown"></i></button>
+         <div class="space"></div>
+         <button id="model" data-action="model" title="选择模型" aria-label="选择模型" aria-haspopup="true"><span>默认模型</span><i data-icon="ChevronDown"></i></button>
+         <button id="effort" data-action="effort" title="思考强度" aria-label="思考强度" aria-haspopup="true"><i data-icon="ChartNoAxesColumn"></i><span>自动</span><i data-icon="ChevronDown"></i></button>
+         <button id="send" data-action="send" title="发送" disabled><i data-icon="ArrowUp"></i></button>
+        </div>
+      </div>
+      <div class="under"><i data-icon="Server"></i><span id="path">等待连接</span>
+        <button data-action="details" id="location" title="选择工作目录"><i data-icon="Folder"></i><span></span></button>
+        <div class="space"></div><span id="mode">Claude Code</span>
+        <button id="usage" data-action="usage" aria-label="查看用量" aria-haspopup="true"><i data-icon="Gauge"></i><span>用量</span></button>
+      </div>
+     </div>
+    </div>
+    <div class="recent"><h3>最近会话</h3><div id="recent"></div></div>
+   </div>
+ </section>
+ <section id="chat" hidden>
+  <div id="history"><div id="transcript"></div><div id="stream"></div></div>
+  <div id="chatInput"></div>
+  <div id="resumeBar"><i data-icon="Folder"></i><span id="working"></span><div class="space"></div><button class="primary" id="resume" data-action="resume"></button></div>
+  <section id="dock" hidden>
+   <div class="docktitle"><i data-icon="SquareTerminal"></i> Claude Code <span id="node"></span><div class="space"></div>
+    <button data-action="resize" data-icon="Maximize2" title="放大或缩小终端"></button>
+    <button data-action="detach" data-icon="Unplug" title="断开终端，保留远程进程"></button>
+   </div><div id="tty"></div>
+  </section>
+ </section>
+</main>
+<dialog id="dialog"><div class="dhead"><b></b><div class="space"></div><button data-action="close" data-icon="X" title="关闭"></button></div><div id="body"></div></dialog>
+<div id="menu" hidden></div><div id="toast" role="status" hidden></div>
+</body></html>

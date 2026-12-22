@@ -1,0 +1,5 @@
+{
+  "sshAlias": "my-server",
+  "displayName": "RemoteDesk",
+  "defaultDirectory": ""
+}
