@@ -10,12 +10,14 @@ const sessions=samples.map(([p,title],i)=>({id:'demo-'+i,title,cwd:'/workspace/d
 const path='/workspace/demo'
 let demoKey=''
 const turns=new Map(), historyById=new Map()
+let preferences={}
 function baseMessages(sid){
   const row=samples[Number(sid.split('-')[1])]
   return historyById.get(sid)||(row?[{role:'user',text:row[2]},{role:'assistant',text:row[3]}]:[])
 }
 function handle(m){
   switch(m.op){
+    case 'save':preferences=structuredClone(m.prefs);break
     case 'capabilities':return {
       models:[['','默认 · Opus 5.6'],['opus','Opus 5.6'],['claude-opus-5-5','Opus 5.5'],['fable','Fable 5.2'],
         ['sonnet','Sonnet 5.6'],['claude-sonnet-5-5','Sonnet 5.5'],['haiku','Haiku 5.5'],['claude-haiku-4-5-20251001','Haiku 4.5']]
@@ -30,14 +32,18 @@ function handle(m){
       if(!m.sid)sessions.unshift({id:sid,cwd:m.path,title:m.text.slice(0,45),time:Date.now()/1000,saved:true})
       const s=sessions.find(x=>x.id===sid)
       Object.assign(s,{turn:m.turn,live:true})
-      const job={sid,turn:m.turn,time:s.time,cwd:s.cwd,prompt:m.text,rev:1,status:'busy',answer:'',
-        mode:m.mode,effort:m.effort,model:m.model,remembered:m.grants?.some(r=>r.tool==='Edit'&&r.path===s.cwd+'/notes.md')}
+      const scope=/WebSearch|搜索/.test(m.text)?{tool:'WebSearch'}:
+        /WebFetch|读取网页/.test(m.text)?{tool:'WebFetch',domain:'example.org'}:{tool:'Edit',path:s.cwd+'/notes.md'}
+      const job={sid,turn:m.turn,time:s.time,cwd:s.cwd,prompt:m.text,rev:1,status:'busy',answer:'',scope,
+        mode:m.mode,effort:m.effort,model:m.model,remembered:m.grants?.some(r=>
+          r.tool===scope.tool&&r.domain===scope.domain&&r.path===scope.path)}
       turns.set(m.turn,job)
       return job
     }
     case 'decision':case 'stop':case 'state':{
       const job=turns.get(m.turn)
-      const skip=job.status==='busy'&&job.rev>1&&(job.mode!=='manual'||job.remembered)
+      const file=job.scope.tool==='Edit'
+      const skip=job.status==='busy'&&job.rev>1&&((file?job.mode!=='manual':['dontAsk','auto'].includes(job.mode))||job.remembered)
       if(m.op==='stop'||m.op==='decision'||skip){
         job.status=m.op==='stop'?'stopped':'done'
         job.answer=m.op==='stop'?'预览已停止。':m.allow?'已演示确认流程，没有改动真实文件。':'已拒绝本次操作。'
@@ -49,9 +55,10 @@ function handle(m){
         Object.assign(sessions.find(s=>s.id===job.sid),{live:false,turn:''})
       }else if(job.status==='busy'&&job.rev>1){
         job.status='approval'
-        job.answer='这是一次文件修改预览。'
-        job.approval={id:'preview',tool:'Edit',scope:{tool:'Edit',path:job.cwd+'/notes.md'},
-          args:{file_path:'notes.md',old_string:'安装',new_string:'安装与运行'}}
+        job.answer=file?'这是一次文件修改预览。':''
+        const args=file?{file_path:'notes.md',old_string:'安装',new_string:'安装与运行'}:
+          job.scope.domain?{url:'https://example.org/docs',prompt:'查看说明'}:{query:job.prompt,mode:'extended'}
+        job.approval={id:'preview',tool:job.scope.tool,scope:job.scope,scoped:true,args}
       }
       job.rev++
       return job
@@ -73,7 +80,10 @@ function handle(m){
   return {}
 }
 window.webkit={messageHandlers:{remoteDesk:{postMessage(m){
-  if(m.op==='connect')return setTimeout(()=>window.receive({ready:'界面预览 · 示例数据'}),40)
+  if(m.op==='connect')return setTimeout(()=>{
+    window.receive({prefs:structuredClone(preferences)})
+    window.receive({ready:'界面预览 · 示例数据'})
+  },40)
   setTimeout(()=>window.receive({id:m.id,result:structuredClone(handle(m))}),10)
 }}}}
 document.body.classList.add('demo')

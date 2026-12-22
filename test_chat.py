@@ -72,6 +72,68 @@ class ChatTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api.turn_options(str(dest),"","",mode,grants)
 
+    def test_web_grants_and_parallel_approvals(self):
+        job=api.Turn("id","t","test","/","")
+        replies={}
+        job.respond=lambda rid,data:replies.update({rid:data})
+        def queue(key,tool,args,**options):
+            job.handle(dict(type="control_request",request_id=key, request=dict(
+                subtype="can_use_tool",tool_name=tool,input=args,**options)))
+        def answer(key, remember=False, allow=True):
+            return job.action(dict(op="decision",turn="t",request=key,allow=allow,remember=remember))
+        search={"query":"example","mode":"extended"}
+        queue("once","WebSearch",search)
+        queue("a","WebSearch",search)
+        queue("b","WebSearch",{"query":"another"})
+        queue("forced","WebSearch",search,suppress_always_allow_rule=True)
+        queue("fetch","WebFetch",dict(url="https://Docs.example.org/page"))
+        queue("other","WebFetch",dict(url="https://example.org"))
+        self.assertEqual(answer("once")["approval"]["matching"],2)
+        self.assertNotIn("updatedPermissions", replies["once"])
+        result=answer("a",True)
+        self.assertEqual(result["approved"],{"tool":"WebSearch"})
+        self.assertEqual(replies["a"]["updatedPermissions"],[dict(type="addRules",
+            behavior="allow",destination="session",rules=[dict(toolName="WebSearch")])])
+        self.assertEqual(replies["b"]["updatedInput"],{"query":"another"})
+        self.assertEqual(set(replies),{"once","a","b"})
+        self.assertIsNone(result["approval"]["scope"])
+        self.assertIn("failure",answer("forced",True))
+        answer("forced",False,False)
+        self.assertEqual(replies["forced"]["behavior"],"deny")
+        result=answer("fetch",True)
+        self.assertEqual(result["approved"],{"tool":"WebFetch","domain":"docs.example.org"})
+        self.assertEqual(result["approval"]["id"],"other")
+        self.assertEqual(replies["fetch"]["updatedPermissions"][0]["rules"],
+                         [{"toolName":"WebFetch","ruleContent":"domain:docs.example.org"}])
+        self.assertIn("failure",answer("a",True))
+
+    def test_web_rules_are_literal(self):
+        for url in ("file:///foo","http://127.0.0.1","http://localhost","https://example.org:43",
+                    "https://user" + "@" + "example.org","https://*.example.org",
+                    "https://example.org\\" + "@" + "other.org",
+                    "https://[::1]","https://foo.local","https://bad.org\n.other.org","https://x.com)"):
+            self.assertIsNone(api.web_rule("WebFetch",{"url":url}),url)
+        self.assertIsNone(api.web_rule("WebSearch",{"query":""}))
+        self.assertIsNone(api.web_rule("mcp__tool__WebSearch",{"query":"example"}))
+        allowed=[dict(tool="WebSearch"),dict(tool="WebFetch",domain="docs.example.org")]
+        for mode in ("manual","plan","acceptEdits"):
+            flags=api.turn_options("/","","",mode,allowed,resume=False)
+            self.assertIn("WebSearch",flags)
+            self.assertIn("WebFetch(domain:docs.example.org)",flags)
+        for mode in ("auto","dontAsk"):
+            with self.assertRaises(ValueError):
+                api.turn_options("/","","",mode,allowed)
+        for rule in (dict(tool="WebFetch"),dict(tool="WebSearch",path="/"),
+                     dict(tool="WebSearch",query="demo"),dict(tool="Bash"),
+                     dict(tool="WebFetch",domain="x.org) Bash(*)"),dict(tool="WebFetch",domain="*")):
+            with self.assertRaises(ValueError):
+                api.turn_options("/","","","manual",[rule])
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp).resolve()/"demo.txt"
+            path.touch()
+            with self.assertRaises(ValueError):
+                api.turn_options(str(path.parent),"","","manual",[dict(tool="Read",path=str(path))],resume=False)
+
     def test_metrics_and_mode_change(self):
         job=api.Turn("id","t","test","/","opus","high","auto")
         job.handle(dict(type="system",subtype="init",model="claude-opus",permissionMode="default"))

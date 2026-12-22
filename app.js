@@ -5,7 +5,7 @@ import { marked } from 'marked'
 import { diffLines } from 'diff'
 import highlighter from 'highlight.js/lib/common'
 import 'highlight.js/styles/github.css'
-import {Square, FilePenLine, ShieldCheck, LoaderCircle, CircleAlert, ChartNoAxesColumn, Gauge,
+import {Square, FilePenLine, ShieldCheck, LoaderCircle, CircleAlert, ChartNoAxesColumn, Gauge, Settings2, Globe,
   ListChecks, ShieldQuestion, WandSparkles, ShieldX} from 'lucide'
 import purify from 'dompurify'
 import {createElement, PanelLeft, SquarePen, Search, Activity, Server, RefreshCw, Ellipsis,
@@ -13,7 +13,7 @@ import {createElement, PanelLeft, SquarePen, Search, Activity, Server, RefreshCw
   MessageCircle, Pin, PinOff, Pencil, Copy, ChevronRight, FolderPlus, ArrowUp, Plus, Check} from 'lucide'
 import './style.css'
 
-const icons = {ChartNoAxesColumn,Gauge,ListChecks,ShieldQuestion,WandSparkles,ShieldX,
+const icons = {Settings2,Globe,ChartNoAxesColumn,Gauge,ListChecks,ShieldQuestion,WandSparkles,ShieldX,
   Square,FilePenLine,ShieldCheck,LoaderCircle,CircleAlert,PanelLeft,SquarePen,Search,Activity,Server,RefreshCw,Ellipsis,SquareTerminal,
   Unplug,FolderOpen,ChevronDown,ArrowRight,Folder,Maximize2,X,MessageCircle,Pin,PinOff,
   Pencil,Copy,ChevronRight,FolderPlus,ArrowUp,Plus,Check}
@@ -576,13 +576,119 @@ const fallback=[
 ].map(([id,name])=>({id,name,efforts:['low','medium','high','xhigh','max'],auto:true}))
 const effortNames={'':'自动',low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高'}
 const modes=[
-  ['manual','按需确认','ShieldQuestion','需要权限时询问，可单次批准或授权具体文件。'],
+  ['manual','按需确认','ShieldQuestion','未授权的操作先询问，可记住搜索、网站或文件授权。'],
   ['acceptEdits','自动编辑','FilePenLine','允许项目内编辑、移动和复制文件等操作。其他操作按需询问。'],
   ['auto','自动判断','WandSparkles','根据风险判断，可自动执行命令。'],
   ['plan','规划模式','ListChecks','先分析并制定计划，不直接实施修改。'],
   ['dontAsk','不询问','ShieldX','自动拒绝原本需要确认的操作。']
 ]
 const grants=new Map(), metrics=new Map(), draftModes=new Map()
+const webModes=new Set(['manual','acceptEdits','plan'])
+const scopeNames={session:'本会话',project:'本项目',server:'此服务器的所有项目'}
+const searchRule={tool:'WebSearch'}
+// Store only the tool, literal host and scope. Never persist a query or a URL.
+function webRule(r){
+  if(r?.tool==='WebSearch'&&r.domain===undefined)return searchRule
+  if(r?.tool==='WebFetch'&&typeof r.domain==='string'&&r.domain.length<=253&&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(r.domain)&&
+    !/\.(local|localhost|internal)$/.test(r.domain))return {tool:'WebFetch',domain:r.domain}
+}
+function webRules(){
+  return Array.isArray(prefs.webGrants)?prefs.webGrants.filter(r=>webRule(r)&&(
+    (r.scope==='server'&&r.cwd===undefined&&r.sid===undefined)||
+    (typeof r.cwd==='string'&&r.cwd.startsWith('/')&&(
+      (r.scope==='project'&&r.sid===undefined)||(r.scope==='session'&&typeof r.sid==='string'&&r.sid)))
+  )):[]
+}
+const sameWeb=(a,b)=>a?.tool===b?.tool&&a?.domain===b?.domain
+const applies=(r,sid,cwd)=>r.scope==='server'||(r.cwd===cwd&&(r.scope==='project'||r.sid===sid))
+function activeWeb(sid,cwd,mode){
+  if(!webModes.has(mode))return []
+  const rules=[]
+  for(const r of webRules()){
+    if(applies(r,sid,cwd)&&!rules.some(x=>sameWeb(x,r)))rules.push(webRule(r))
+  }
+  return rules
+}
+function rememberWeb(rule,scope,sid,cwd){
+  const safe=webRule(rule)
+  if(!safe||!['session','project','server'].includes(scope)||!cwd?.startsWith('/')||
+     (scope==='session'&&!sid))throw Error('无法保存此授权，请检查工作目录')
+  const rules=webRules()
+  if(rules.some(r=>r.scope===scope&&sameWeb(r,safe)&&applies(r,sid,cwd)))return
+  if(rules.length>=64)throw Error('网络授权已达 64 条，请先撤销不再使用的授权')
+  const entry={...safe,scope}
+  if(scope!=='server')entry.cwd=cwd
+  if(scope==='session')entry.sid=sid
+  prefs.webGrants=[...rules,entry]
+  save()
+}
+function grantManager(){
+  const {cwd,mode}=settings(),sid=current
+  const body=modal('权限管理')
+  const draw=()=>{
+    const rules=webRules()
+    const label=$('footer b').textContent
+    const row=(name,detail,control)=>{
+      const item=node('div','ruleRow'), text=node('div')
+      text.append(node('div','',name),node('small','',detail))
+      item.append(text,control)
+      body.append(item)
+    }
+    const remove=r=>{
+      prefs.webGrants=webRules().filter(x=>x!==r)
+      save()
+      draw()
+    }
+    const revoke=(name,fn)=>{
+      const b=button('X','','撤销 '+name,fn)
+      b.setAttribute('aria-label',b.title)
+      return b
+    }
+    body.replaceChildren()
+    const heading=node('div','ruleHeading','网页搜索 · WebSearch')
+    heading.prepend(icon('Search'))
+    body.append(heading)
+    for(const scope of ['session','project','server']){
+      if(scope==='session'&&!sid||scope!=='server'&&!cwd?.startsWith('/'))continue
+      const name=scopeNames[scope]
+      const rule=rules.find(r=>r.tool==='WebSearch'&&r.scope===scope&&applies(r,sid,cwd))
+      const toggle=button(null,'',name+'始终允许 WebSearch',()=>{
+        if(rule)return remove(rule)
+        rememberWeb(searchRule,scope,sid,cwd)
+        draw()
+      })
+      toggle.setAttribute('role','switch')
+      toggle.setAttribute('aria-label',toggle.title)
+      toggle.setAttribute('aria-checked',String(!!rule))
+      toggle.disabled=!rule&&(!online||rules.length>=64)
+      toggle.className='ruleSwitch'
+      const detail=scope==='server'?label+' · '+host:scope==='project'?cwd:match()?title(match()):sid
+      row(name,detail,toggle)
+    }
+    const enabled=rules.filter(r=>r.tool==='WebSearch'&&applies(r,sid,cwd)).map(r=>scopeNames[r.scope])
+    body.append(node('div','ruleNote',!webModes.has(mode[0])?'当前模式不使用网络授权。':
+      enabled.length?'搜索已允许：'+enabled.join('、')+'。':'尚未授权网页搜索。'))
+    const others=rules.filter(r=>r.tool!=='WebSearch'||!applies(r,sid,cwd))
+    const files=[...grants].flatMap(([id,v])=>v.files.map(f=>({id,v,f})))
+    if(others.length||files.length)body.append(node('div','ruleHeading','其他已授权操作'))
+    for(const r of others){
+      const name=r.domain?'读取网页 · '+r.domain:'网页搜索 · WebSearch'
+      const context=r.scope==='server'?label:r.scope==='project'?r.cwd:
+        (sessions.find(s=>s.id===r.sid)?.title||r.sid)+' · '+r.cwd
+      row(name,scopeNames[r.scope]+' · '+context,revoke(name,()=>remove(r)))
+    }
+    for(const {id,v,f} of files){
+      const name=(f.tool==='Read'?'读取 ':'编辑 ')+f.path
+      row(name,'本会话 · '+(sessions.find(s=>s.id===id)?.title||id),revoke(name,()=>{
+        v.files=v.files.filter(x=>x!==f)
+        draw()
+      }))
+    }
+    body.append(node('div','ruleNote','授权只在此连接下生效。修改从下一轮开始生效，不影响正在运行的任务。'))
+  }
+  draw()
+}
 let catalog=null, limits={}, updated=0, checking=false, usageError=''
 let owner='',watch=0, sending=false, requestId='', waiting=false
 function draftSize(){
@@ -758,6 +864,10 @@ function permissions(){
     b.disabled=unsupported
     return b
   })
+  const manage=button('Settings2','权限管理','查看、设置或撤销授权',grantManager)
+  manage.className='manageRules'
+  manage.append(node('span','space'),icon('ChevronRight'))
+  rows.push(manage)
   const rules=grants.get(current)
   if(rules?.cwd===cwd&&rules.files.length){
     rows.push(node('div','pickerTitle','当前会话的文件授权'))
@@ -848,20 +958,36 @@ function toolView(item){
 }
 function stopFollowing(){
   ++watch
+  if(menu.dataset.kind==='always')menu.hidden=true
   stream.replaceChildren()
   permit.hidden=true
   requestId=''
   waiting=false
 }
 function promptApproval(q,s){
+  if(q&&q.id===requestId&&permit.dataset.matches===String(q.matching||1))return
+  if(menu.dataset.kind==='always')menu.hidden=true
   if(!q){permit.hidden=true;requestId='';return}
-  if(q.id===requestId)return
+  permit.dataset.matches=String(q.matching||1)
   requestId=q.id
-  const label=({Edit:'编辑文件',Write:'写入文件',Read:'读取文件',Bash:'执行命令'})[q.tool]||'使用 '+q.tool
+  // A running 2.1 worker can only accept one decision. Its next turn uses the new worker.
+  const legacy=!q.scoped&&q.tool==='WebSearch'&&typeof q.args?.query==='string'&&webModes.has(s.mode)
+  const web=legacy?searchRule:q.scope?.tool===q.tool?webRule(q.scope):undefined
+  const label=({Edit:'编辑文件',Write:'写入文件',Read:'读取文件',Bash:'执行命令',
+    WebSearch:'网页搜索',WebFetch:'读取网页'})[q.tool]||'使用 '+q.tool
   const header=node('div','permitTitle','允许'+label+'？')
   header.prepend(icon('ShieldCheck'))
   const detail=toolView(q)
-  detail.open=true
+  detail.open=!web
+  const description=[]
+  if(web){
+    const target=node('div','webTarget',web.domain||q.args.query)
+    target.prepend(icon(web.domain?'Globe':'Search'))
+    description.push(target)
+    if(legacy)description.push(node('div','ruleNote','本轮由旧版启动，持续授权从下一轮起生效。'))
+    else if(q.matching>1)description.push(node('div','ruleNote','持续授权将一并允许当前排队的 '+q.matching+' 个同类请求。'))
+    if(web.domain)detail.open=true
+  }
   if(['Edit','Write'].includes(q.tool)){
     const raw=node('details')
     raw.append(node('summary','','完整参数'),node('pre','',JSON.stringify(q.args,null,2)))
@@ -869,20 +995,24 @@ function promptApproval(q,s){
   }
   const actions=node('div','filters')
   const turn=s.turn
-  const decide=async (allow,remember=false)=>{
+  const decide=async (allow,scope='')=>{
     if(waiting||current!==s.id||requestId!==q.id||match()?.turn!==turn)return
     waiting=true
     for(const b of actions.children)b.disabled=true
     try{
+      const remember=!!scope&&!legacy
       const result=await rpc('decision',{sid:s.id,turn,request:q.id,allow,remember})
-      if(result.approved&&remember&&q.scope?.path===result.approved.path&&q.scope.tool===result.approved.tool){
+      if(current===s.id&&requestId===q.id&&match()?.turn===turn)promptApproval(result.approval,s)
+      if(web&&scope&&allow&&(legacy||sameWeb(web,webRule(result.approved)))){
+        rememberWeb(web,scope,s.id,s.cwd)
+        toast('已允许'+(web.domain?'读取 '+web.domain:'网页搜索')+' · '+scopeNames[scope]+(legacy?'，下轮生效':''))
+      }else if(result.approved&&remember&&q.scope?.path&&q.scope.path===result.approved.path&&q.scope.tool===result.approved.tool){
         const rules=grants.get(s.id)
         const files=rules?.cwd===s.cwd?rules.files:[]
         if(!files.some(r=>r.path===q.scope.path&&r.tool===q.scope.tool)){
           grants.set(s.id,{cwd:s.cwd,files:[...files,q.scope]})
         }
       }
-      if(current===s.id&&requestId===q.id&&match()?.turn===turn)promptApproval(result.approval,s)
     }finally{
       if(current===s.id&&match()?.turn===turn)waiting=false
       for(const b of actions.children)b.disabled=false
@@ -891,9 +1021,30 @@ function promptApproval(q,s){
   }
   actions.append(button(null,'拒绝','',()=>decide(false)))
   if(q.tool!=='AskUserQuestion'){
-    if(q.scope&&(grants.get(s.id)?.files.length||0)<32){
+    if(web){
+      actions.classList.add('webDecisions')
+      const session=button(null,'本会话允许','本会话内始终允许'+(web.domain?'读取 '+web.domain:'网页搜索'),()=>decide(true,'session'))
+      const always=button(null,'始终允许','选择项目或服务器范围',()=>{
+        if(current!==s.id||match()?.turn!==turn||requestId!==q.id||waiting)return
+        const choices=[
+          option('本项目始终允许',false,()=>decide(true,'project'),s.cwd,'Folder'),
+          option('此服务器始终允许',false,()=>decide(true,'server'),'所有项目 · '+host,'Server')
+        ]
+        popup('always',web.domain?'仅读取 '+web.domain:'仅允许 WebSearch',choices)
+        menu.querySelector('button')?.focus({preventScroll:true})
+      })
+      always.id='always'
+      always.dataset.action='always'
+      always.setAttribute('aria-haspopup','true')
+      always.append(icon('ChevronDown'))
+      if(webRules().length>=64){
+        session.disabled=always.disabled=true
+        description.push(node('div','ruleNote','授权已达上限，请在权限管理中撤销旧授权。'))
+      }
+      actions.append(session,always)
+    }else if(q.scope?.path&&(grants.get(s.id)?.files.length||0)<32){
       const verb=q.scope.tool==='Read'?'读取':'编辑'
-      const keep=button(null,'本会话允许'+verb+'此文件',q.scope.path,()=>decide(true,true))
+      const keep=button(null,'本会话允许'+verb+'此文件',q.scope.path,()=>decide(true,'session'))
       keep.className='keep'
       actions.append(keep)
     }
@@ -901,7 +1052,7 @@ function promptApproval(q,s){
     ok.className='primary'
     actions.append(ok)
   }else header.textContent='需要在终端中作答。拒绝后可通过消息补充。'
-  permit.replaceChildren(header,detail,actions)
+  permit.replaceChildren(header,...description,detail,actions)
   permit.scrollTop=0
   permit.hidden=false
 }
@@ -1004,9 +1155,11 @@ async function sendOrStop(){
   if(!trusted.has(trustKey)){
     const body=modal('确认工作目录')
     const {model,effort,mode}=settings()
+    const web=activeWeb(current,dir,mode[0])
     body.append(node('p','',dir),node('p','',model.name+' · 思考强度：'+effortNames[effort]),
       node('p','',mode[1]+'：'+mode[3]),
       node('p','dim','请确认你信任此目录，且没有其他终端在编辑同一会话。'))
+    if(web.length)body.append(node('p','', '已允许：'+web.map(r=>r.domain||'WebSearch').join('、')))
     const actions=node('div','filters'), confirm=button('ArrowUp','确认并发送','',()=>{
       dialog.close()
       if(owner!==original||host+':'+(match()?.cwd||path)!==trustKey)return
@@ -1028,7 +1181,8 @@ async function sendOrStop(){
   launching=true
   controls()
   try{
-    const info=await rpc('chat',{sid:current,path:dir,model,effort,mode,grants:files,text,turn})
+    const rules=[...files,...activeWeb(current,dir,mode)]
+    const info=await rpc('chat',{sid:current,path:dir,model,effort,mode,grants:rules,text,turn})
     if(info.turn!==turn)throw Error('未确认消息状态，请刷新')
     ++listId
     ++transcriptId

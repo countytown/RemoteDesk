@@ -169,6 +169,28 @@ footer b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 #approval .keep{background:#eaf2ff;color:#1459ac}
 #approval .keep:hover{background:#deebfe}
 #approval button{font-size:13px}
+#approval .webDecisions button{padding:6px 10px}
+#approval .webDecisions button:first-child{margin-right:auto;color:#575b62}
+#approval #always{gap:3px;color:#1459ac;background:#eef5ff}
+#approval #always:hover{background:#deebfe}
+#always svg{width:14px}
+.webTarget{display:flex;align-items:flex-start;gap:8px;margin:9px 1px 2px;font-size:13px;line-height:1.6;user-select:text;overflow-wrap:anywhere;white-space:pre-wrap}
+.webTarget svg{margin-top:2px;color:#676b73;width:15px}
+.webTarget~.tool summary{font-size:12px}
+#menu.picker[data-kind=always]{width:min(310px,calc(100vw - 14px))}
+#menu[data-kind=always] .pickerTitle{overflow-wrap:anywhere}
+.manageRules{border-top:1px solid var(--line);border-radius:0 0 7px 7px;margin-top:5px;min-height:38px}
+.ruleHeading{font-size:13px;font-weight:550;display:flex;align-items:center;gap:7px;margin:12px 0 6px}
+.ruleHeading svg{width:15px}
+.ruleRow{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.ruleRow>div{min-width:0;overflow-wrap:anywhere}
+.ruleRow small{font-size:12px;display:block;margin-top:2px}
+.ruleNote{font-size:12px;color:#666a71;overflow-wrap:anywhere;margin:7px 0}
+.ruleSwitch{display:block;width:34px;min-height:20px;height:20px;border-radius:12px;background:#d2d4d8;padding:2px}
+.ruleSwitch:hover{background:#bcc1c8}
+.ruleSwitch:after{content:'';display:block;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0002}
+.ruleSwitch[aria-checked=true]{background:var(--accent)}
+.ruleSwitch[aria-checked=true]:after{transform:translateX(14px)}
 #approval details:not(.tool) summary{cursor:pointer;font-size:13px}
 .answer pre{max-height:480px}
 .progress svg{stroke-width:2}
@@ -224,6 +246,11 @@ footer b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap
  #approval{padding:9px}
  .under{font-size:11px}
  #location span{max-width:90px}
+ #approval .webDecisions button{font-size:12px;gap:4px;padding:5px 6px}
+}
+@container (max-width:375px){
+ #approval .webDecisions{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+ #approval .webDecisions button{justify-content:center;width:100%}
 }
 @container (max-width:355px){
  #permission svg:first-child,#location,#mode{display:none}

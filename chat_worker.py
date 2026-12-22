@@ -10,6 +10,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MODELS = {"", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5",
           "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
@@ -56,7 +57,48 @@ def file_rule(cwd, tool, name):
     return dict(tool="Read" if tool == "Read" else "Edit", path=str(path))
 
 
-def turn_options(cwd, model, effort, mode, grants):
+def public_domain(host):
+    # Literal host only. Never turn an arbitrary URL or a wildcard into a CLI rule.
+    return (isinstance(host, str) and len(host) <= 253 and
+            re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host)
+            and not host.endswith((".local", ".localhost", ".internal")))
+
+
+def web_rule(tool, args):
+    if tool == "WebSearch" and isinstance(args.get("query"), str) and args["query"].strip():
+        return {"tool": tool}
+    if tool == "WebFetch":
+        url = args.get("url")
+        if not isinstance(url, str) or re.search(r"[\s\\\x00-\x1f\x7f]", url):
+            return None
+        try:
+            parts = urlsplit(url)
+            if (parts.scheme in ("https", "http") and parts.netloc.isascii()
+                    and public_domain(parts.hostname) and parts.netloc.lower() == parts.hostname):
+                return {"tool": tool, "domain": parts.hostname}
+        except ValueError:
+            return None
+    return None
+
+
+def approval_rule(cwd, mode, tool, args):
+    if mode in ("manual", "acceptEdits", "plan"):
+        web = web_rule(tool, args)
+        if web:
+            return web
+    return file_rule(cwd, tool, args.get("file_path")) if mode == "manual" else None
+
+
+def web_flag(rule):
+    if rule == {"tool":"WebSearch"}:
+        return "WebSearch"
+    if (isinstance(rule, dict) and set(rule) == {"tool","domain"} and
+            rule["tool"] == "WebFetch" and public_domain(rule["domain"])):
+        return "WebFetch(domain:" + rule["domain"] + ")"
+    return None
+
+
+def turn_options(cwd, model, effort, mode, grants, resume=True):
     if not isinstance(model, str) or model not in MODELS and model not in CATALOG:
         raise ValueError("模型不可用，请刷新模型列表")
     info = CATALOG.get(model)
@@ -64,15 +106,24 @@ def turn_options(cwd, model, effort, mode, grants):
         raise ValueError("这个模型不支持所选思考强度")
     if mode not in MODES or (mode == "auto" and info and not info["auto"]):
         raise ValueError("这个模型不支持所选权限模式")
-    if not isinstance(grants, list) or len(grants) > 32 or (grants and mode != "manual"):
+    if not isinstance(grants, list) or len(grants) > 96:
         raise ValueError("会话授权无效")
     args = ["--permission-mode",mode]
     if model:
         args += ["--model",model]
     if effort:
         args += ["--effort",effort]
+    files = 0
     for rule in grants:
-        if not isinstance(rule,dict) or file_rule(cwd,rule.get("tool"),rule.get("path")) != rule:
+        flag = web_flag(rule)
+        if flag:
+            if mode not in ("manual", "acceptEdits", "plan"):
+                raise ValueError("该模式不支持网络授权")
+            args += ["--allowedTools", flag]
+            continue
+        files += 1
+        if (not resume or mode != "manual" or files > 32 or not isinstance(rule,dict)
+                or file_rule(cwd,rule.get("tool"),rule.get("path")) != rule):
             raise ValueError("文件路径已变化，请在权限菜单清除授权后重试")
         args += ["--allowedTools",rule["tool"]+"(/"+rule["path"]+")"]
     return args
@@ -133,9 +184,7 @@ def active_chats():
 def launch_chat(binary, cwd, sid, text, model, resume, turn, effort="", mode="manual", grants=None):
     if not isinstance(text, str) or not text.strip() or len(text.encode()) > 100000:
         raise ValueError("请检查模型或消息长度（上限 100 KB）")
-    if grants and not resume:
-        raise ValueError("新会话不能继承文件授权")
-    flags = turn_options(cwd, model, effort, mode, grants or [])
+    flags = turn_options(cwd, model, effort, mode, grants or [], resume)
     if not re.fullmatch(r"[0-9a-f-]{36}", sid) or not re.fullmatch(r"[0-9a-f-]{36}", turn):
         raise ValueError("会话标识无效")
     addr = chat_dir()/sid
@@ -239,12 +288,13 @@ class Turn:
                     "request_id":rid,"error":"Unsupported request"}})
                 return
             args = request.get("input",{})
-            if len(pack(args)) > 120000:
+            if not isinstance(args,dict) or len(pack(args)) > 120000:
                 self.respond(rid, {"behavior":"deny","message":"操作过大，无法完整显示，请分段提交。"})
                 return
             tool = request.get("tool_name","")
-            scope = file_rule(self.cwd, tool, args.get("file_path")) if self.mode == "manual" else None
-            self.pending[rid] = dict(id=rid, tool=tool, args=args, scope=scope)
+            suppressed = request.get("suppress_always_allow_rule") or request.get("suppressAlwaysAllowRule")
+            scope = None if suppressed else approval_rule(self.cwd, self.mode, tool, args)
+            self.pending[rid] = dict(id=rid, tool=tool, args=args, scope=scope, scoped=True)
             self.status = "approval"
         elif kind == "control_cancel_request":
             self.pending.pop(m.get("request_id"), None)
@@ -308,15 +358,25 @@ class Turn:
             result = {"behavior":"deny","message":"用户拒绝了本次请求"}
             if data["allow"]:
                 result = {"behavior":"allow","updatedInput":item["args"]}
-                if data.get("remember"):
-                    approved = file_rule(self.cwd,item["tool"],item["args"].get("file_path"))
-                    if not approved or self.mode != "manual" or item["scope"] != approved:
+                if data.get("remember") is True:
+                    approved = approval_rule(self.cwd, self.mode, item["tool"], item["args"])
+                    if not approved or item["scope"] != approved:
                         return {"failure":"当前操作不支持会话授权"}
+                    rule = dict(toolName=approved["tool"])
+                    if "path" in approved:
+                        rule["ruleContent"] = "/" + approved["path"]
+                    elif "domain" in approved:
+                        rule["ruleContent"] = "domain:" + approved["domain"]
                     result["updatedPermissions"] = [dict(type="addRules",behavior="allow",
-                        destination="session",rules=[dict(toolName=approved["tool"],
-                        ruleContent="/"+approved["path"])])]
+                        destination="session",rules=[rule])]
             self.respond(rid,result)
             del self.pending[rid]
+            # Parallel searches may already be awaiting decisions before the CLI installs the rule.
+            if approved and web_flag(approved):
+                for other, queued in list(self.pending.items()):
+                    if queued["scope"] == approved:
+                        self.respond(other, {"behavior":"allow","updatedInput":queued["args"]})
+                        del self.pending[other]
             self.status = "approval" if self.pending else "busy"
             self.rev += 1
         elif op == "stop" and self.finished is None:
@@ -326,9 +386,12 @@ class Turn:
             return {"failure":"操作已结束，请刷新"}
         if data.get("rev") == self.rev:
             return {"unchanged":True}
+        first = next(iter(self.pending.values()), None)
+        if first and web_flag(first["scope"]):
+            first = dict(first, matching=sum(i["scope"] == first["scope"] for i in self.pending.values()))
         return dict(self.summary(), rev=self.rev, prompt=self.text, approved=approved,
                     answer=(self.answer+self.partial).strip(), error=self.error,
-                    events=self.events[-40:], approval=next(iter(self.pending.values()),None))
+                    events=self.events[-40:], approval=first)
 
     def end_process(self):
         if self.process is None or self.process.poll() is not None:
